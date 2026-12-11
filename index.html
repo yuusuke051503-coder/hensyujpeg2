@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>黒板一括修正と写真帳作成</title>
+<meta name="claude:search" content="工事写真の電子小黒板の文字を欄ごとに一括で書き換えるツール。写真をまとめて読み込み、工事名・工事場所・工事内容・施工者を選んだ写真にだけ反映し、修正済み写真をzipで保存したり、A4に3枚ずつ並べた写真帳PDFを作ったりできる。緑の黒板を思わせる配色の作業画面。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 現場事務の道具。落ち着いて、迷わない。
+   IDEA: 工事写真の電子小黒板そのもの。緑の地に白い罫線。
+   PICTURE: 写真の一覧が主役。各カードに修正後の黒板がその場で映る。
+   COLOUR and TYPE: 黒板の緑 #006566 を主に、白、注意の黄 #f2c230。Noto Sans JP。
+   LAYOUT: 上に一括操作の帯、下に写真カードのグリッド。狭い画面では縦に積む。 */
+:root{color-scheme:light dark;--bg:light-dark(#f4f6f5,#0d1716);--card:light-dark(#fff,#15211f);--ink:light-dark(#14201e,#e6eeec);--mute:light-dark(#5b6b68,#93a5a1);--line:light-dark(#d5dfdc,#2a3a37);--board:#006566;--board2:#00504f;--acc:#f2c230;--danger:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans JP","Hiragino Sans","Yu Gothic",Meiryo,sans-serif;overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+button.pri{background:var(--board);border-color:var(--board);color:#fff;font-weight:500}
+button.acc{background:var(--acc);border-color:var(--acc);color:#1a1a1a;font-weight:500}
+button:disabled{opacity:.45;cursor:default}
+input,select,textarea{font-size:16px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);width:100%}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+label{font-size:13px;color:var(--mute);display:block;margin-bottom:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{background:var(--board);color:#fff;padding:18px max(4vw,16px) 20px;border-bottom:4px solid #fff;box-shadow:0 4px 0 var(--board2)}
+header h1{margin:0;font-size:clamp(22px,3vw,32px);line-height:1.15;font-weight:700}
+header p{margin:6px 0 0;font-size:14px;opacity:.9;max-width:70ch}
+</style>
+<header>
+  <h1>黒板一括修正と写真帳作成</h1>
+  <p>写真をまとめて読み込み、黒板の欄ごとに文字を書き換えます。空欄の欄は元の黒板のまま残ります。写真はこの画面の中だけで処理され、どこにも送信されません。</p>
+</header>
+
+<style>
+.wrap{padding:20px max(4vw,16px);max-width:1400px;margin:0 auto}
+.drop{border:2px dashed var(--board);border-radius:12px;padding:20px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:20px;align-items:center;background:var(--card)}
+.drop.over{background:color-mix(in srgb,var(--board) 12%,var(--card))}
+.drop h2{margin:0 0 6px;font-size:20px}
+.drop p{margin:0 0 12px;color:var(--mute);font-size:14px}
+#sample{width:100%;border-radius:8px;display:block}
+.small{font-size:13px;color:var(--mute)}
+@media(max-width:700px){.drop{grid-template-columns:1fr}}
+</style>
+<div class="wrap">
+  <div class="drop" id="drop">
+    <div>
+      <h2>写真を追加</h2>
+      <p>ここに写真（JPEG・PNG）をドラッグするか、ボタンから選んでください。何回でも追加できます。</p>
+      <button class="pri" id="pick">写真を選ぶ</button>
+      <input type="file" id="file" accept="image/*" multiple hidden>
+      <p class="small" style="margin-top:12px" id="count">まだ写真がありません。</p>
+    </div>
+    <div><canvas id="sample" width="640" height="480"></canvas><div class="small">見本：工事内容の欄だけを書き換えた例</div></div>
+  </div>
+</div>
+
+<style>
+.tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:16px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.panel h3{margin:0 0 10px;font-size:17px;display:flex;gap:8px;align-items:center}
+.panel h3 i{font-style:normal;background:var(--board);color:#fff;border-radius:6px;padding:0 8px;font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px}
+.row>*{flex:1 1 140px}
+.row>button{flex:0 0 auto}
+.seg{display:flex;gap:14px;flex-wrap:wrap;font-size:14px;margin:4px 0 8px}
+.seg label{display:flex;gap:6px;align-items:center;color:var(--ink);font-size:14px;margin:0}
+.seg input{width:auto}
+details summary{cursor:pointer;font-size:14px;color:var(--mute);margin-top:10px}
+#msg{margin-top:12px;min-height:24px;font-size:14px}
+#msg.err{color:var(--danger)}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:6px;display:none}
+.bar>div{height:100%;width:0;background:var(--acc)}
+</style>
+<div class="wrap" id="toolsWrap" hidden>
+  <div class="tools">
+    <section class="panel">
+      <h3><i>1</i>黒板の欄を一括で書き換える</h3>
+      <div class="seg" id="target">
+        <label><input type="radio" name="tg" value="sel" checked>選択した写真</label>
+        <label><input type="radio" name="tg" value="all">すべての写真</label>
+      </div>
+      <div class="row">
+        <div><label for="bField">欄</label>
+          <select id="bField">
+            <option value="name">工事名</option><option value="place">工事場所</option>
+            <option value="content">工事内容</option><option value="maker">施工者</option>
+            <option value="venue">PDF：会館名</option><option value="item">PDF：項目</option><option value="note">PDF：備考</option>
+          </select></div>
+      </div>
+      <div class="row">
+        <div style="flex-basis:100%"><label for="bVal">新しい文字（工事内容は改行で2行にできます）</label><textarea id="bVal" rows="2"></textarea></div>
+      </div>
+      <div class="row">
+        <button class="pri" id="bApply">反映する</button>
+        <button id="bClear">元の黒板に戻す</button>
+      </div>
+      <details><summary>文字の置き換え（入力済みの文字が対象）</summary>
+        <div class="row"><div><label for="rFrom">探す文字</label><input id="rFrom" placeholder="第3四半期"></div><div><label for="rTo">置き換える文字</label><input id="rTo" placeholder="第4四半期"></div><button id="rApply">置き換える</button></div>
+      </details>
+      <details><summary>黒板の位置を合わせる（ずれる場合のみ）</summary>
+        <p class="small">基準は幅1280pxの写真の左下に付く黒板です。写真の大きさに合わせて自動で拡大縮小します。</p>
+        <div class="row"><div><label for="gx">横（px）</label><input id="gx" type="number" value="0"></div><div><label for="gy">縦（px）</label><input id="gy" type="number" value="0"></div><div><label for="gs">大きさ（%）</label><input id="gs" type="number" value="100"></div></div>
+      </details>
+    </section>
+    <section class="panel">
+      <h3><i>2</i>並べ替えと選択</h3>
+      <div class="row">
+        <button id="selAll">すべて選択</button><button id="selNone">選択を解除</button>
+      </div>
+      <div class="row">
+        <button id="sortCat">項目順に並べ替え</button><button id="delSel">選択した写真を外す</button>
+      </div>
+      <p class="small">項目順：分電盤 → 非常用照明 → 外灯 → 太陽光照明 → 太陽光発電。同じ項目の中では今の順番を保ちます。カードの ↑ ↓ で1枚ずつ動かせます。</p>
+    </section>
+    <section class="panel">
+      <h3><i>3</i>保存する</h3>
+      <label for="title">写真帳の件名（1行ずつ）</label>
+      <textarea id="title" rows="3"></textarea>
+      <div class="row">
+        <button class="acc" id="pdfEach">会館ごとのPDF（zip）</button>
+        <button class="acc" id="pdfOne">1冊のPDF</button>
+      </div>
+      <div class="row"><button class="pri" id="zipImg">修正済み写真（zip）</button></div>
+      <div id="msg" role="status"></div>
+      <div class="bar" id="bar"><div></div></div>
+    </section>
+  </div>
+</div>
+
+<style>
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+.card.sel{border-color:var(--board);box-shadow:0 0 0 2px var(--board)}
+.card canvas{width:100%;display:block;background:#222;cursor:zoom-in;aspect-ratio:4/3;object-fit:contain}
+.ch{display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid var(--line)}
+.ch input{width:22px;height:22px;flex:none}
+.ch b{font-size:13px;font-weight:500;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ch button{min-height:36px;min-width:36px;padding:0 8px}
+.cf{padding:8px 10px 12px;display:grid;gap:6px}
+.cf input,.cf textarea{padding:6px 8px}
+.cf .two{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.cf .sep{font-size:12px;color:var(--mute);border-top:1px dashed var(--line);padding-top:6px;margin-top:2px}
+.redraw{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--mute);margin:0}
+.redraw input{width:auto}
+</style>
+<div class="wrap"><div class="grid" id="grid"></div></div>
+
+<style>
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.8);display:none;align-items:center;justify-content:center;z-index:9;padding:16px}
+.modal.on{display:flex}
+.modal canvas{max-width:100%;max-height:calc(100vh - 90px);border-radius:6px}
+.modal .mbar{position:absolute;top:12px;right:12px;display:flex;gap:8px}
+</style>
+<div class="modal" id="modal"><div class="mbar"><button id="mSave" class="pri">この写真を保存</button><button id="mClose">閉じる</button></div><canvas id="mc"></canvas></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const FONT='"Noto Sans JP","Noto Sans CJK JP","Hiragino Sans","Yu Gothic",Meiryo,sans-serif';
+const TEAL='#006566';
+const DEF_TITLE='令和8年度大和市コミュニティセンター\n一般電気工作物保守点検業務委託\n（第3四半期）';
+const DEF_NAME='令和8年度大和市コミュニティセンター一般用電気工作物等保守点検業務委託（第3四半期）';
+const CATS=['分電盤','非常用照明','外灯','太陽光照明','太陽光発電'];
+let photos=[];let seq=0;let geo={x:0,y:0,s:1};let modalIdx=-1;
+const store={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+$('title').value=store.get('kb_title',DEF_TITLE);
+$('bVal').value=DEF_NAME;
+$('title').addEventListener('input',()=>store.set('kb_title',$('title').value));
+/* claude.ai の中では保存機能を使い、それ以外（GitHub Pages やパソコンで直接開いた場合）は通常のダウンロードにする */
+const dlP=(window.claude&&claude.use)?claude.use('downloads').catch(()=>null):Promise.resolve(null);
+const wait=ms=>new Promise(r=>setTimeout(()=>r(null),ms));
+
+/* 黒板の寸法（幅1280pxに換算）。黒板の高さは写真の高さの約37.6%。上2段と下1段は固定、工事内容の段が伸び縮みする */
+const topOf=h=>h-Math.round(h*0.3757);
+function cells(h){const T=topOf(h);return{
+  name:{x:98,y:T+9,w:372,h:53,label:'工事名'},
+  place:{x:98,y:T+65,w:372,h:38,label:'工事場所'},
+  content:{x:9,y:T+105,w:461,h:h-44-(T+105)},
+  maker:{x:98,y:h-41,w:372,h:30,label:'施工者'}}}
+const SIZE={name:23,place:27,content:40,maker:27};
+
+function fitText(ctx,t,x,y,w,size,align){
+  ctx.font=`500 ${size}px ${FONT}`;const tw=ctx.measureText(t).width;
+  ctx.save();ctx.translate(align==='center'?x+w/2:x,y);if(tw>w)ctx.scale(w/tw,1);
+  ctx.textAlign=align||'left';ctx.fillText(t,0,0);ctx.restore()}
+function drawCell(ctx,c,key,text){
+  ctx.fillStyle=TEAL;ctx.fillRect(c.x,c.y,c.w,c.h);ctx.fillStyle='#fff';ctx.textBaseline='middle';
+  if(key==='content'){
+    const lines=text.split('\n');let size=SIZE.content;
+    if(lines.length>1)size=Math.min(size,Math.floor(c.h*0.8/lines.length/1.3));
+    const lh=size*1.35,y0=c.y+c.h/2-(lines.length-1)*lh/2;
+    lines.forEach((l,i)=>fitText(ctx,l,c.x+10,y0+i*lh,c.w-20,size,'center'));
+  }else fitText(ctx,text,c.x+5,c.y+c.h/2+1,c.w-10,SIZE[key],'left')}
+function drawFrame(ctx,h){const T=topOf(h),H=h-2-T;
+  ctx.fillStyle=TEAL;ctx.fillRect(0,T,480,H);ctx.fillStyle='#fff';
+  const r=(x,y,w,hh)=>ctx.fillRect(x,y,w,hh);
+  r(0,T,480,4);r(0,h-6,480,4);r(0,T,4,H);r(476,T,4,H);
+  r(7,T+7,466,2);r(7,h-11,466,2);r(7,T+7,2,h-11-T-5);r(471,T+7,2,h-11-T-5);
+  r(7,T+63,466,2);r(7,T+103,466,2);r(7,h-43,466,2);
+  r(95,T+7,2,98);r(95,h-43,2,34);
+  ctx.textBaseline='middle';const C=cells(h);
+  for(const k of['name','place','maker']){const c=C[k];fitText(ctx,c.label,10,c.y+c.h/2+1,82,k==='name'?24:22,'center')}}
+/* 写真を描き、黒板の書き換えを重ねる。cw: 出力幅 */
+function compose(src,p,cw){
+  const ch=Math.round(cw*src.height/src.width);
+  const cv=document.createElement('canvas');cv.width=cw;cv.height=ch;const ctx=cv.getContext('2d');
+  ctx.drawImage(src,0,0,cw,ch);paintBoard(ctx,p,cw,ch);return cv}
+function paintBoard(ctx,p,cw,ch){
+  const b=p.board;const any=p.redraw||['name','place','content','maker'].some(k=>b[k].trim());
+  if(!any)return;
+  const s=cw/1280*geo.s;const hh=ch/s;
+  ctx.save();ctx.scale(s,s);ctx.translate(geo.x,-geo.y*1);
+  const C=cells(hh);
+  if(p.redraw){drawFrame(ctx,hh);for(const k in C)drawCell(ctx,C[k],k,b[k]||'')}
+  else for(const k in C)if(b[k].trim())drawCell(ctx,C[k],k,b[k]);
+  ctx.restore()}
+async function fontsReady(text){try{await document.fonts.load(`500 40px "Noto Sans JP"`,text||'工事名場所内容施工者');}catch(e){}}
+
+/* 見本 */
+(async()=>{await fontsReady('工事名場所内容施工者令和年度太陽光発電設備点検有限会社見本の写真');
+  const cv=$('sample'),ctx=cv.getContext('2d');const g=ctx.createLinearGradient(0,0,640,480);g.addColorStop(0,'#8a8f8c');g.addColorStop(1,'#4b5350');ctx.fillStyle=g;ctx.fillRect(0,0,640,480);
+  ctx.fillStyle='rgba(255,255,255,.18)';ctx.font=`500 28px ${FONT}`;ctx.textAlign='center';ctx.fillText('見本の写真',380,150);
+  ctx.save();ctx.scale(.5,.5);drawFrame(ctx,960);const C=cells(960);
+  drawCell(ctx,C.name,'name',DEF_NAME);drawCell(ctx,C.place,'place','○○会館');drawCell(ctx,C.content,'content','太陽光発電設備点検');drawCell(ctx,C.maker,'maker','有限会社　○○電気');
+  ctx.strokeStyle='#f2c230';ctx.lineWidth=6;ctx.strokeRect(C.content.x,C.content.y,C.content.w,C.content.h);ctx.restore()})();
+
+/* 写真の追加 */
+$('pick').onclick=()=>$('file').click();
+$('file').onchange=e=>{add([...e.target.files]);e.target.value=''};
+const drop=$('drop');
+['dragenter','dragover'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add('over')}));
+['dragleave','drop'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('over')}));
+drop.addEventListener('drop',e=>add([...e.dataTransfer.files]));
+document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('drop',e=>{e.preventDefault();if(!drop.contains(e.target))add([...e.dataTransfer.files])});
+async function add(files){
+  files=files.filter(f=>/^image\//.test(f.type)).sort((a,b)=>a.name.localeCompare(b.name,'ja',{numeric:true}));
+  if(!files.length)return;msg(`${files.length}枚を読み込み中…`);
+  for(const f of files){
+    try{const full=await createImageBitmap(f);const tw=480;const th=Math.round(tw*full.height/full.width);
+      const thumb=await createImageBitmap(full,{resizeWidth:tw,resizeHeight:th,resizeQuality:'high'});
+      const p={id:++seq,file:f,name:f.name,w:full.width,h:full.height,thumb,sel:false,redraw:false,
+        board:{name:'',place:'',content:'',maker:''},pdf:{venue:'',item:'',note:''}};full.close();photos.push(p)}
+    catch(e){msg(`${f.name} を読み込めませんでした`,true)}}
+  render();msg(`${files.length}枚を追加しました。`)}
+
+/* 一覧 */
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function cardHTML(p,i){const b=p.board,d=p.pdf;return `<div class="card${p.sel?' sel':''}" data-id="${p.id}">
+  <div class="ch"><input type="checkbox" data-a="sel" ${p.sel?'checked':''} aria-label="選択"><b title="${esc(p.name)}">${i+1}. ${esc(p.name)}</b>
+  <button data-a="up" aria-label="前へ">↑</button><button data-a="down" aria-label="後ろへ">↓</button><button data-a="del" aria-label="外す">×</button></div>
+  <canvas width="480" height="${Math.round(480*p.h/p.w)}" data-a="zoom"></canvas>
+  <div class="cf">
+    <input data-k="name" value="${esc(b.name)}" placeholder="工事名（空欄は元のまま）">
+    <div class="two"><input data-k="place" value="${esc(b.place)}" placeholder="工事場所"><input data-k="maker" value="${esc(b.maker)}" placeholder="施工者"></div>
+    <textarea data-k="content" rows="1" placeholder="工事内容（空欄は元のまま）">${esc(b.content)}</textarea>
+    <label class="redraw"><input type="checkbox" data-a="redraw" ${p.redraw?'checked':''}>黒板を全部描き直す（黒板のない写真用）</label>
+    <div class="sep">写真帳PDF用</div>
+    <div class="two"><input data-k="venue" value="${esc(d.venue)}" placeholder="会館名${b.place?'：'+esc(b.place):''}"><input data-k="item" value="${esc(d.item)}" placeholder="項目${b.content?'：'+esc(b.content.split('\n')[0]):''}"></div>
+    <input data-k="note" value="${esc(d.note)}" placeholder="備考（例：バッテリーランプ確認）">
+  </div></div>`}
+function render(){
+  $('grid').innerHTML=photos.map(cardHTML).join('');
+  $('toolsWrap').hidden=!photos.length;
+  $('count').textContent=photos.length?`${photos.length}枚の写真（選択中 ${photos.filter(p=>p.sel).length}枚）`:'まだ写真がありません。';
+  drawThumbs()}
+async function drawThumbs(){
+  await fontsReady(photos.map(p=>Object.values(p.board).join('')).join('')+'工事名場所施工者');
+  for(const p of photos)drawThumb(p)}
+function drawThumb(p){const cv=document.querySelector(`.card[data-id="${p.id}"] canvas`);if(!cv)return;
+  const ctx=cv.getContext('2d');ctx.drawImage(p.thumb,0,0,cv.width,cv.height);paintBoard(ctx,p,cv.width,cv.height)}
+const byId=id=>photos.find(p=>p.id==id);
+let tmr={};
+$('grid').addEventListener('input',e=>{const k=e.target.dataset.k;if(!k)return;const p=byId(e.target.closest('.card').dataset.id);
+  if(['venue','item','note'].includes(k))p.pdf[k]=e.target.value;else{p.board[k]=e.target.value;
+    clearTimeout(tmr[p.id]);tmr[p.id]=setTimeout(async()=>{await fontsReady(p.board[k]);drawThumb(p)},200)}});
+$('grid').addEventListener('change',e=>{const a=e.target.dataset.a;if(!a)return;const card=e.target.closest('.card');const p=byId(card.dataset.id);
+  if(a==='sel'){p.sel=e.target.checked;card.classList.toggle('sel',p.sel);$('count').textContent=`${photos.length}枚の写真（選択中 ${photos.filter(q=>q.sel).length}枚）`}
+  if(a==='redraw'){p.redraw=e.target.checked;drawThumb(p)}});
+$('grid').addEventListener('click',e=>{const a=e.target.dataset.a;if(!a)return;const id=e.target.closest('.card').dataset.id;const i=photos.findIndex(p=>p.id==id);
+  if(a==='up'&&i>0){[photos[i-1],photos[i]]=[photos[i],photos[i-1]];render()}
+  if(a==='down'&&i<photos.length-1){[photos[i+1],photos[i]]=[photos[i],photos[i+1]];render()}
+  if(a==='del'){photos.splice(i,1);render()}
+  if(a==='zoom')openModal(i)});
+
+/* 一括操作 */
+const targets=()=>{const all=document.querySelector('input[name=tg]:checked').value==='all';return photos.filter(p=>all||p.sel)};
+function setField(p,k,v){if(['venue','item','note'].includes(k))p.pdf[k]=v;else p.board[k]=v}
+function getField(p,k){return['venue','item','note'].includes(k)?p.pdf[k]:p.board[k]}
+$('bField').onchange=()=>{const k=$('bField').value;$('bVal').value=k==='name'?DEF_NAME:k==='maker'?'有限会社　功電気':''};
+$('bApply').onclick=()=>{const t=targets();if(!t.length)return msg('写真が選ばれていません。「すべての写真」に切り替えるか、カードの□にチェックしてください。',true);
+  t.forEach(p=>setField(p,$('bField').value,$('bVal').value));render();msg(`${t.length}枚の「${$('bField').selectedOptions[0].text}」を書き換えました。`)};
+$('bClear').onclick=()=>{const t=targets();t.forEach(p=>setField(p,$('bField').value,''));render();msg(`${t.length}枚の「${$('bField').selectedOptions[0].text}」を元に戻しました。`)};
+$('rApply').onclick=()=>{const f=$('rFrom').value,to=$('rTo').value;if(!f)return;const k=$('bField').value;let n=0;
+  targets().forEach(p=>{const v=getField(p,k);if(v.includes(f)){setField(p,k,v.split(f).join(to));n++}});render();msg(`${n}枚の「${$('bField').selectedOptions[0].text}」で置き換えました。`)};
+['gx','gy','gs'].forEach(id=>$(id).addEventListener('input',()=>{geo={x:+$('gx').value||0,y:+$('gy').value||0,s:(+$('gs').value||100)/100};photos.forEach(drawThumb)}));
+$('selAll').onclick=()=>{photos.forEach(p=>p.sel=true);render()};
+$('selNone').onclick=()=>{photos.forEach(p=>p.sel=false);render()};
+$('delSel').onclick=()=>{photos=photos.filter(p=>!p.sel);render()};
+const itemOf=p=>p.pdf.item||p.board.content.split('\n')[0];
+const venueOf=p=>p.pdf.venue||p.board.place;
+$('sortCat').onclick=()=>{const rank=p=>{const t=itemOf(p);const i=CATS.findIndex(c=>t.includes(c));return i<0?99:i};
+  photos=photos.map((p,i)=>[p,i]).sort((a,b)=>rank(a[0])-rank(b[0])||a[1]-b[1]).map(x=>x[0]);render();
+  const un=photos.filter(p=>!itemOf(p)).length;msg(un?`並べ替えました。項目が空の写真${un}枚は最後にあります。`:'項目順に並べ替えました。')};
+
+/* 拡大表示 */
+async function full(p){const bm=await createImageBitmap(p.file);await fontsReady(Object.values(p.board).join(''));const cv=compose(bm,p,bm.width);bm.close();return cv}
+async function openModal(i){modalIdx=i;const cv=await full(photos[i]);const m=$('mc');m.width=cv.width;m.height=cv.height;m.getContext('2d').drawImage(cv,0,0);$('modal').classList.add('on')}
+$('mClose').onclick=()=>$('modal').classList.remove('on');
+$('modal').onclick=e=>{if(e.target.id==='modal')$('modal').classList.remove('on')};
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('modal').classList.remove('on')});
+$('mSave').onclick=async()=>{const p=photos[modalIdx];const blob=await new Promise(r=>$('mc').toBlob(r,'image/jpeg',.92));save(outName(p.name),blob)};
+const outName=n=>n.replace(/\.[^.]+$/,'')+'.jpg';
+
+/* 保存 */
+function msg(t,err){$('msg').textContent=t;$('msg').className=err?'err':''}
+function prog(v){const b=$('bar');b.style.display=v==null?'none':'block';b.firstElementChild.style.width=(v*100||0)+'%'}
+async function save(name,blob){
+  const d=await Promise.race([dlP,wait(1500)]);
+  if(d){try{await d.save({filename:name,data:blob});msg(`${name} を保存しました。`)}
+    catch(e){if(e&&e.code==='declined')msg('保存を取りやめました。',true);else{plainDownload(name,blob)}}return}
+  plainDownload(name,blob)}
+function plainDownload(name,blob){
+  try{const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
+    msg(`${name} をダウンロードしました。保存されない場合は、このページをHTMLファイル版で開いてください。`)}
+  catch(e){msg('この画面では保存できません。HTMLファイル版で開いてください。',true)}}
+function busy(on){['pdfEach','pdfOne','zipImg'].forEach(id=>$(id).disabled=on)}
+$('zipImg').onclick=async()=>{if(!photos.length)return;busy(true);const zip=new JSZip();
+  try{for(let i=0;i<photos.length;i++){prog(i/photos.length);msg(`写真を作成中… ${i+1}/${photos.length}`);
+    const cv=await full(photos[i]);const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.92));
+    const dir=venueOf(photos[i])?venueOf(photos[i])+'/':'';zip.file(dir+String(i+1).padStart(2,'0')+'_'+outName(photos[i].name),blob)}
+    prog(1);const out=await zip.generateAsync({type:'blob'});await save('黒板修正済み写真.zip',out)}
+  catch(e){msg('作成中に問題が起きました：'+e.message,true)}finally{busy(false);prog(null)}};
+
+const RW=2088,RH=1016,PW=1100;
+async function rowImage(p){
+  const bm=await createImageBitmap(p.file);await fontsReady(Object.values(p.board).join('')+Object.values(p.pdf).join('')+$('title').value);
+  const ph=compose(bm,p,Math.min(bm.width,1600));bm.close();
+  const cv=document.createElement('canvas');cv.width=RW;cv.height=RH;const c=cv.getContext('2d');
+  c.fillStyle='#fff';c.fillRect(0,0,RW,RH);
+  const sc=Math.min((PW-20)/ph.width,(RH-20)/ph.height);const w=ph.width*sc,h=ph.height*sc;
+  c.drawImage(ph,10+(PW-20-w)/2,10+(RH-20-h)/2,w,h);
+  c.strokeStyle='#bebebe';c.lineWidth=3;c.strokeRect(1.5,1.5,RW-3,RH-3);c.beginPath();c.moveTo(PW,0);c.lineTo(PW,RH);c.stroke();
+  c.fillStyle='#000';c.textBaseline='top';c.font=`400 46px ${FONT}`;
+  const x=PW+20,maxw=RW-x-20;let y=25;
+  const line=t=>{const tw=c.measureText(t).width;c.save();c.translate(x,y);if(tw>maxw)c.scale(maxw/tw,1);c.fillText(t,0,0);c.restore();y+=66};
+  $('title').value.split('\n').filter(s=>s.trim()).forEach(line);
+  for(const t of[venueOf(p),itemOf(p),p.pdf.note])if(t&&t.trim()){y+=40;line(t)}
+  return cv.toDataURL('image/jpeg',.85)}
+async function makePDF(list,tick){
+  const {jsPDF}=window.jspdf;const doc=new jsPDF({unit:'pt',format:'a4'});
+  const pw=595.28,mx=40,rw=pw-2*mx,rh=rw*RH/RW,top=30;
+  for(let i=0;i<list.length;i++){const k=i%3;if(i&&!k)doc.addPage();
+    doc.addImage(await rowImage(list[i]),'JPEG',mx,top+k*(rh+2),rw,rh);tick()}
+  return doc.output('blob')}
+$('pdfOne').onclick=async()=>{if(!photos.length)return;busy(true);let n=0;
+  try{const b=await makePDF(photos,()=>{n++;prog(n/photos.length);msg(`PDFを作成中… ${n}/${photos.length}`)});
+    const vs=[...new Set(photos.map(venueOf).filter(Boolean))];await save((vs.length===1?vs[0].replace(/会館$/,''):'写真帳')+'.pdf',b)}
+  catch(e){msg('作成中に問題が起きました：'+e.message,true)}finally{busy(false);prog(null)}};
+$('pdfEach').onclick=async()=>{if(!photos.length)return;busy(true);let n=0;
+  const groups=new Map();photos.forEach(p=>{const v=venueOf(p)||'会館名なし';if(!groups.has(v))groups.set(v,[]);groups.get(v).push(p)});
+  try{const zip=new JSZip();for(const[v,list]of groups){const b=await makePDF(list,()=>{n++;prog(n/photos.length);msg(`PDFを作成中… ${v} ${n}/${photos.length}`)});
+      zip.file(v.replace(/会館$/,'').replace(/[\\/:*?"<>|]/g,'_')+'.pdf',b)}
+    await save('写真帳_会館別.zip',await zip.generateAsync({type:'blob'}))}
+  catch(e){msg('作成中に問題が起きました：'+e.message,true)}finally{busy(false);prog(null)}};
+}
+</script>
+</body>
+</html>
